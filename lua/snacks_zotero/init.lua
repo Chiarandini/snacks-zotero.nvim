@@ -357,6 +357,10 @@ M.picker = function(opts)
     title   = 'Zotero library',
     items   = items,
     format  = format_item,
+    -- Use the per-item `preview = { text, ft }` source rather than the
+    -- default file previewer. Without this, snacks reports
+    -- "Item has no `file`" at the top of every preview.
+    preview = 'preview',
     confirm = confirm,
     actions = {
       zotero_open_attachment = open_selected,
