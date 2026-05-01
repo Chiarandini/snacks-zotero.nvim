@@ -32,26 +32,44 @@ check('require snacks_zotero.database', ok_db, ok_db and nil or tostring(databas
 local ok_init, sz = pcall(require, 'snacks_zotero')
 check('require snacks_zotero', ok_init, ok_init and nil or tostring(sz))
 
-if not (ok_bib and ok_db and ok_init) then
+local ok_cfg, cfg_mod = pcall(require, 'snacks_zotero.config')
+check('require snacks_zotero.config', ok_cfg, ok_cfg and nil or tostring(cfg_mod))
+
+if not (ok_bib and ok_db and ok_init and ok_cfg) then
   io.stdout:write('\nCannot continue — core modules failed to load.\n')
   vim.cmd('cquit 1')
 end
 
--- ─── 2. Setup merges defaults ──────────────────────────────────────────────
+-- ─── 2. plugin/snacks_zotero.lua auto-loaded ───────────────────────────────
+section('plugin/* auto-load')
+
+vim.cmd('runtime! plugin/snacks_zotero.lua')
+check('vim.g.loaded_snacks_zotero set', vim.g.loaded_snacks_zotero == true)
+check(':SnacksZotero registered',
+  vim.fn.exists(':SnacksZotero') == 2)
+
+-- ─── 3. Setup merges defaults ──────────────────────────────────────────────
 section('setup merges user config')
 
 sz.setup({ pdf_opener = '/usr/bin/xpdf', picker = { with_icons = false } })
-check('pdf_opener applied',      sz.config.pdf_opener == '/usr/bin/xpdf')
-check('picker.with_icons applied', sz.config.picker.with_icons == false)
+local cfg = cfg_mod.get()
+check('pdf_opener applied',      cfg.pdf_opener == '/usr/bin/xpdf')
+check('picker.with_icons applied', cfg.picker.with_icons == false)
 check('default zotero_db_path kept',
-  sz.config.zotero_db_path == '~/Zotero/zotero.sqlite')
+  cfg.zotero_db_path == '~/Zotero/zotero.sqlite')
 check('ft.tex insert_key_formatter default kept',
-  type(sz.config.ft.tex.insert_key_formatter) == 'function')
+  type(cfg.ft.tex.insert_key_formatter) == 'function')
+
+-- defaults() returns a fresh deepcopy
+local d1 = cfg_mod.defaults()
+d1.pdf_opener = 'mutated'
+local d2 = cfg_mod.defaults()
+check('defaults() returns fresh copies', d2.pdf_opener == nil)
 
 -- Reset to a clean default for subsequent tests.
 sz.setup({})
 
--- ─── 3. Small pure helpers ─────────────────────────────────────────────────
+-- ─── 4. Small pure helpers ─────────────────────────────────────────────────
 section('internal helpers')
 
 local internal = sz._internal
@@ -64,7 +82,7 @@ check('pad_left short', internal.pad_left('x', 5) == '    x')
 check('pad_left equal', internal.pad_left('abcde', 5) == 'abcde')
 check('pad_left long',  internal.pad_left('abcdef', 5) == 'abcdef')
 
--- ─── 4. bib.entry_to_bib_entry ─────────────────────────────────────────────
+-- ─── 5. bib.entry_to_bib_entry ─────────────────────────────────────────────
 section('bib.entry_to_bib_entry')
 
 local mock_item = {
@@ -89,7 +107,7 @@ check('bib omits citekey field',      bib_str:match('\n%s*citekey = ') == nil)
 check('bib omits itemType field',     bib_str:match('\n%s*itemType = ') == nil)
 check('bib terminates with }',        bib_str:match('}\n$') ~= nil)
 
--- ─── 5. make_item: Snacks item shape ───────────────────────────────────────
+-- ─── 6. make_item: Snacks item shape ───────────────────────────────────────
 section('make_item picker entry shape')
 
 local make_item = internal.make_item
@@ -122,7 +140,49 @@ check('bare item icon has Z only',    bare._icon:sub(1, 1) == 'Z'
                                       and bare._icon:sub(2, 2) == ' '
                                       and bare._icon:sub(3, 3) == ' ')
 
--- ─── 6. database.get_items against a fabricated SQLite db ──────────────────
+-- Year-less items must NOT carry the ' ¿? ' display placeholder into the
+-- entry's `year` field — that string would leak into the .bib file and
+-- crash biber compilation.
+local yearless_entry = { citekey = 'no2020year', title = 'X', creators = {} }
+make_item(yearless_entry)
+check('year placeholder not written to entry',
+      yearless_entry.year == nil or yearless_entry.year:match('^%d%d%d%d') ~= nil)
+local yearless_bib = bib.entry_to_bib_entry({ value = yearless_entry })
+check('year-less bib entry has no spanish question mark',
+      yearless_bib:find('¿', 1, true) == nil)
+check('year-less bib entry has no year field at all',
+      yearless_bib:match('\n%s*year%s*=') == nil)
+
+-- ─── 6b. bib.validate_bib_entry ────────────────────────────────────────────
+section('bib.validate_bib_entry')
+
+local good = bib.entry_to_bib_entry({ value = mock_item })
+local ok_v, errs = bib.validate_bib_entry(good)
+check('valid entry passes', ok_v, errs and table.concat(errs, '; '))
+
+-- non-ASCII (the original bug)
+local poisoned = '@article{foo,\n  year = { ¿? },\n}\n'
+local ok2, errs2 = bib.validate_bib_entry(poisoned)
+check('non-ASCII year fails', not ok2)
+check('non-ASCII year reports field',
+      errs2 and table.concat(errs2, '; '):find('year') ~= nil)
+
+-- malformed year
+local bad_year = '@article{foo,\n  year = {n.d.},\n}\n'
+local ok3 = bib.validate_bib_entry(bad_year)
+check('non-numeric year fails', not ok3)
+
+-- unbalanced braces
+local unbalanced = '@article{foo,\n  title = {Hello}}},\n}\n'
+local ok4 = bib.validate_bib_entry(unbalanced)
+check('unbalanced braces fail', not ok4)
+
+-- bad citekey
+local bad_key = '@article{has spaces,\n  year = {2021},\n}\n'
+local ok5 = bib.validate_bib_entry(bad_key)
+check('citekey with spaces fails', not ok5)
+
+-- ─── 7. database.get_items against a fabricated SQLite db ─────────────────
 section('database.get_items end-to-end')
 
 -- Fabricate a tiny zotero.sqlite in /tmp that mirrors just the tables the

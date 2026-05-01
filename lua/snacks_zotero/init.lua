@@ -1,91 +1,27 @@
 -- snacks-zotero.nvim
 -- Snacks.picker port of telescope-zotero.nvim.
--- Behavior parity: identical config schema, entry formatting, attachment
+-- Behaviour parity: identical config schema, entry formatting, attachment
 -- opener, and insert-citation flow — only the picker backend changed.
+--
+-- Setup is config-only — commands and <Plug> mappings live in
+-- plugin/snacks_zotero.lua (auto-loaded). The implementation here stays
+-- cold until the picker is actually invoked.
 
-local bib = require('snacks_zotero.bib')
+local bib      = require('snacks_zotero.bib')
 local database = require('snacks_zotero.database')
+local config   = require('snacks_zotero.config')
 
 local M = {}
 
----@class Zotero.Configuration
----@field zotero_db_path string File path to Zotero SQLite database
----@field better_bibtex_db_path string File path to BetterBibTeX SQLite database
----@field zotero_storage_path string File path to Zotero's Storage directory
----@field pdf_opener string|nil Program to use for opening PDFs
----@field picker Zotero.Picker.Configuration Configuration for the picker
----@field ft Zotero.FileType[] Table with filetype configuration
----@field collection string? Name of a Zotero collection to scope the picker to
+local function notify(msg, level)
+  vim.notify('[snacks-zotero] ' .. msg, level or vim.log.levels.INFO)
+end
 
----@class Zotero.Picker.Configuration
----@field with_icons boolean Whether the picker uses NerdFont icons
----@field hlgroups Zotero.Picker.Highlights Highlight groups for picker elements
-
----@class Zotero.Picker.Highlights
----@field icons string Highlight group used for icons
----@field author_year string Highlight group used for author/year
----@field title string Highlight group used for title
-
----@class Zotero.FileType
----@field insert_key_formatter function Function that formats the entry to insert
----@field locate_bib string|function File path or function that locates reference bib file
-
----@type Zotero.Configuration
-local DEFAULT_CONFIG = {
-  zotero_db_path = '~/Zotero/zotero.sqlite',
-  better_bibtex_db_path = '~/Zotero/better-bibtex.sqlite',
-  zotero_storage_path = '~/Zotero/storage',
-  pdf_opener = nil,
-  collection = nil,
-  picker = {
-    with_icons = true,
-    hlgroups = {
-      icons = 'SpecialChar',
-      author_year = 'Comment',
-      title = 'Title',
-    },
-  },
-  ft = {
-    quarto = {
-      insert_key_formatter = function(citekey) return '@' .. citekey end,
-      locate_bib = bib.locate_quarto_bib,
-    },
-    tex = {
-      insert_key_formatter = function(citekey) return '\\cite{' .. citekey .. '}' end,
-      locate_bib = bib.locate_tex_bib,
-    },
-    plaintex = {
-      insert_key_formatter = function(citekey) return '\\cite{' .. citekey .. '}' end,
-      locate_bib = bib.locate_tex_bib,
-    },
-    asciidoc = {
-      insert_key_formatter = function(citekey) return 'cite:[' .. citekey .. ']' end,
-      locate_bib = bib.locate_asciidoc_bib,
-    },
-    typst = {
-      insert_key_formatter = function(citekey) return '@' .. citekey end,
-      locate_bib = bib.locate_typst_bib,
-    },
-    org = {
-      insert_key_formatter = function(citekey) return '[cite:@' .. citekey .. ']' end,
-      locate_bib = bib.locate_org_bib,
-    },
-    default = {
-      insert_key_formatter = function(citekey) return '@' .. citekey end,
-      locate_bib = bib.locate_quarto_bib,
-    },
-  },
-}
-
-M.config = DEFAULT_CONFIG
-
----@param opts Zotero.Configuration User configuration
-M.setup = function(opts)
-  M.config = vim.tbl_deep_extend('force', DEFAULT_CONFIG, opts or {})
-
-  vim.api.nvim_create_user_command('SnacksZotero', function()
-    M.picker()
-  end, { desc = 'Open Zotero citation picker (Snacks)' })
+---Apply user opts on top of defaults. Optional — the plugin works with
+---defaults if `setup()` is never called.
+---@param opts Zotero.Configuration?
+function M.setup(opts)
+  config.apply(opts)
 end
 
 -- ─── Attachment / URL helpers ──────────────────────────────────────────────
@@ -112,10 +48,11 @@ end
 ---@param url string
 ---@param filetype string|nil
 local function open_url(url, filetype)
+  local cfg = config.get()
   local open_cmd
-  if filetype == 'pdf' and M.config.pdf_opener then
-    vim.notify('[snacks_zotero] Opening PDF with: ' .. M.config.pdf_opener .. ' ' .. vim.fn.shellescape(url), vim.log.levels.INFO)
-    vim.fn.jobstart({ M.config.pdf_opener, url }, { detach = true })
+  if filetype == 'pdf' and cfg.pdf_opener then
+    notify('Opening PDF with: ' .. cfg.pdf_opener .. ' ' .. vim.fn.shellescape(url))
+    vim.fn.jobstart({ cfg.pdf_opener, url }, { detach = true })
     return
   elseif vim.fn.has('win32') == 1 then
     open_cmd = 'start'
@@ -124,7 +61,7 @@ local function open_url(url, filetype)
   else
     open_cmd = 'xdg-open'
   end
-  vim.notify('[snacks_zotero] Opening URL with: ' .. open_cmd .. ' ' .. vim.fn.shellescape(url), vim.log.levels.INFO)
+  notify('Opening URL with: ' .. open_cmd .. ' ' .. vim.fn.shellescape(url))
   vim.fn.jobstart({ open_cmd, url }, { detach = true })
 end
 
@@ -135,6 +72,7 @@ end
 ---Opens attachments for a Zotero bibliography item.
 ---@param item table
 local function open_attachment(item)
+  local cfg = config.get()
   local options = get_attachment_options(item)
 
   local function execute_option(choice)
@@ -142,18 +80,18 @@ local function open_attachment(item)
     if choice.type == 'pdf' then
       local file_path = choice.path
       if choice.link_mode == 1 then -- 1 == stored file
-        local zotero_storage = vim.fn.expand(M.config.zotero_storage_path)
+        local zotero_storage = vim.fn.expand(cfg.zotero_storage_path)
         file_path = file_path:gsub('^storage:', '')
         local search_path = zotero_storage .. '/*/' .. file_path
         local matches = vim.fn.glob(search_path, true, true)
         if #matches > 0 then
           file_path = matches[1]
         else
-          vim.notify('[snacks_zotero] File not found: ' .. search_path, vim.log.levels.ERROR)
+          notify('File not found: ' .. search_path, vim.log.levels.ERROR)
           return
         end
       end
-      vim.notify('[snacks_zotero] Attempting to open PDF: ' .. file_path, vim.log.levels.INFO)
+      notify('Attempting to open PDF: ' .. file_path)
       open_url(file_path, 'pdf')
     elseif choice.type == 'doi' then
       vim.ui.open(choice.url)
@@ -175,14 +113,14 @@ local function open_attachment(item)
       end,
     }, execute_option)
   else
-    vim.notify('[snacks_zotero] No attachments or links available for this item', vim.log.levels.INFO)
+    notify('No attachments or links available for this item')
   end
 end
 
 -- ─── Database / entry helpers ──────────────────────────────────────────────
 
 local function get_items(collection)
-  local ok = database.connect(M.config)
+  local ok = database.connect(config.get())
   if ok then
     return database.get_items(collection)
   end
@@ -211,7 +149,7 @@ local function insert_entry(item, insert_key_fn, locate_bib_fn)
     bib_path = locate_bib_fn()
   end
   if bib_path == nil then
-    vim.notify_once('[snacks_zotero] Could not find a bibliography file', vim.log.levels.WARN)
+    vim.notify_once('[snacks-zotero] Could not find a bibliography file', vim.log.levels.WARN)
     return
   end
   bib_path = vim.fn.expand(bib_path)
@@ -233,14 +171,27 @@ local function insert_entry(item, insert_key_fn, locate_bib_fn)
   end
 
   local bib_entry = bib.entry_to_bib_entry({ value = item })
+
+  -- Optional syntactic guard: refuse to append entries that biber/biblatex
+  -- would reject (raw non-ASCII, malformed year, unbalanced braces, etc.).
+  if config.get().validate_bib_entry then
+    local ok_v, errors = bib.validate_bib_entry(bib_entry)
+    if not ok_v then
+      notify(
+        ('Refusing to write %s — invalid bib entry:\n  %s'):format(citekey, table.concat(errors, '\n  ')),
+        vim.log.levels.ERROR)
+      return
+    end
+  end
+
   local file = io.open(bib_path, 'a')
   if file == nil then
-    vim.notify('[snacks_zotero] Could not open ' .. bib_path .. ' for appending', vim.log.levels.ERROR)
+    notify('Could not open ' .. bib_path .. ' for appending', vim.log.levels.ERROR)
     return
   end
   file:write(bib_entry)
   file:close()
-  vim.notify('[snacks_zotero] Wrote ' .. citekey .. ' to ' .. bib_path, vim.log.levels.INFO)
+  notify('Wrote ' .. citekey .. ' to ' .. bib_path)
 end
 
 -- ─── Item builder ──────────────────────────────────────────────────────────
@@ -257,23 +208,31 @@ end
 ---@param pre_entry table
 ---@return table snacks_item
 local function make_item(pre_entry)
+  local cfg = config.get()
   local creators = pre_entry.creators or {}
   local author = creators[1] or {}
   local last_name = author.lastName or 'NA'
-  local year = pre_entry.year or pre_entry.date or 'NA'
-  year = extract_year(year)
-  pre_entry.year = year
+  local raw_year = pre_entry.year or pre_entry.date or 'NA'
+  local year = extract_year(raw_year)
+  -- Only write the extracted year back into the entry when it's a real year.
+  -- The ' ¿? ' placeholder is a display affordance — leaking it into
+  -- pre_entry.year poisons the bibtex output (biber rejects non-numeric years).
+  if year ~= ' ¿? ' then
+    pre_entry.year = year
+  else
+    pre_entry.year = nil
+  end
 
   local options = get_attachment_options(pre_entry)
   local empty_icon = ' '
   local icon_tbl = { empty_icon, empty_icon, empty_icon }
   for _, opt in ipairs(options) do
     if opt.type == 'zotero' then
-      icon_tbl[1] = M.config.picker.with_icons and '' or 'Z'
+      icon_tbl[1] = cfg.picker.with_icons and '' or 'Z'
     elseif opt.type == 'doi' then
-      icon_tbl[2] = M.config.picker.with_icons and '󰖟' or 'D'
+      icon_tbl[2] = cfg.picker.with_icons and '󰖟' or 'D'
     elseif opt.type == 'pdf' then
-      icon_tbl[3] = M.config.picker.with_icons and '󰈙' or 'P'
+      icon_tbl[3] = cfg.picker.with_icons and '󰈙' or 'P'
     end
   end
   local icon = table.concat(icon_tbl, '')
@@ -301,21 +260,19 @@ end
 -- ─── Picker ────────────────────────────────────────────────────────────────
 
 ---Main entry point. Opens the Snacks picker against the Zotero library.
----@param opts table|nil Overrides merged on top of M.config for this call
-M.picker = function(opts)
+---@param opts table|nil Per-call overrides (currently: `collection`).
+function M.picker(opts)
   opts = opts or {}
+  local cfg = config.get()
 
   local ok, Snacks = pcall(require, 'snacks')
   if not ok or not Snacks.picker then
-    vim.notify(
-      '[snacks_zotero] snacks.nvim is not available. Install folke/snacks.nvim.',
-      vim.log.levels.ERROR
-    )
+    notify('snacks.nvim is not available. Install folke/snacks.nvim.', vim.log.levels.ERROR)
     return
   end
 
-  local ft_options = M.config.ft[vim.bo.filetype] or M.config.ft.default --[[@as Zotero.FileType]]
-  local collection = opts.collection or M.config.collection
+  local ft_options = cfg.ft[vim.bo.filetype] or cfg.ft.default --[[@as Zotero.FileType]]
+  local collection = opts.collection or cfg.collection
 
   local raw_items = get_items(collection)
   local items = {}
@@ -324,14 +281,14 @@ M.picker = function(opts)
   end
 
   if #items == 0 then
-    vim.notify('[snacks_zotero] No Zotero items found.', vim.log.levels.WARN)
+    notify('No Zotero items found.', vim.log.levels.WARN)
     return
   end
 
   -- Column widths mirror telescope's entry_display: icons (3), author/year (24),
   -- title (remaining).
   local function format_item(item, _picker)
-    local hl = M.config.picker.hlgroups
+    local hl = cfg.picker.hlgroups
     return {
       { item._icon,                       hl.icons },
       { ' ' },

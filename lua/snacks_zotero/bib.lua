@@ -218,4 +218,62 @@ M.entry_to_bib_entry = function(entry)
   return bib_entry
 end
 
+---Lightweight syntactic check for a single bibtex entry. Catches the common
+---ways a bib entry can break biber/bibtex compilation:
+---  - unbalanced braces
+---  - missing/malformed citekey
+---  - non-numeric `year` field (e.g. ' ¿? ', 'n.d.', 'forthcoming')
+---  - non-ASCII characters left raw in any field value
+---@param text string The serialized bib entry
+---@return boolean ok, string[] errors
+M.validate_bib_entry = function(text)
+  local errors = {}
+
+  -- 1. balanced braces overall
+  local depth = 0
+  local saw_negative = false
+  for i = 1, #text do
+    local c = text:byte(i)
+    if c == 0x7B then           -- '{'
+      depth = depth + 1
+    elseif c == 0x7D then       -- '}'
+      depth = depth - 1
+      if depth < 0 and not saw_negative then
+        table.insert(errors, 'unbalanced closing brace')
+        saw_negative = true
+      end
+    end
+  end
+  if depth ~= 0 and not saw_negative then
+    table.insert(errors, ('unbalanced braces (final depth = %d)'):format(depth))
+  end
+
+  -- 2. citekey
+  local citekey = text:match('^@%w+{([^,]*),')
+  if not citekey or citekey == '' then
+    table.insert(errors, 'missing or malformed citekey')
+  elseif not citekey:match('^[%w][%w_:%.%-]*$') then
+    table.insert(errors, 'citekey contains invalid characters: "' .. citekey .. '"')
+  end
+
+  -- 3. year must be empty, a 4-digit number, or 4 digits + a single letter
+  local year_val = text:match('\n%s*year%s*=%s*{([^}]*)}')
+  if year_val and year_val ~= '' then
+    if not year_val:match('^%s*%d%d%d%d[a-zA-Z]?%s*$') then
+      table.insert(errors, 'invalid year value: "' .. year_val .. '"')
+    end
+  end
+
+  -- 4. raw non-ASCII bytes in any field value. biber+pdflatex (without
+  --    inputenc/utf8) chokes on these; biber + lualatex tolerates them but
+  --    the placeholder ' ¿? ' falls through here too.
+  for k, v in text:gmatch('\n%s*(%w+)%s*=%s*{([^}]*)}') do
+    if v:match('[\128-\255]') then
+      table.insert(errors, ('field "%s" contains non-ASCII characters: "%s"'):format(k, v))
+    end
+  end
+
+  return #errors == 0, errors
+end
+
 return M

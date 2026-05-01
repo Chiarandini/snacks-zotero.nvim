@@ -1,0 +1,167 @@
+*snacks-zotero.txt*    Zotero citation picker for snacks.nvim    *snacks-zotero*
+
+==============================================================================
+CONTENTS                                              *snacks-zotero-contents*
+
+  1. Overview ............................. |snacks-zotero-overview|
+  2. Requirements ......................... |snacks-zotero-requirements|
+  3. Setup ................................ |snacks-zotero-setup|
+  4. Commands ............................. |snacks-zotero-commands|
+  5. Mappings ............................. |snacks-zotero-mappings|
+  6. Configuration ........................ |snacks-zotero-config|
+  7. Health check ......................... |snacks-zotero-health|
+  8. Notes ................................ |snacks-zotero-notes|
+
+==============================================================================
+1. Overview                                           *snacks-zotero-overview*
+
+A snacks.nvim picker for Zotero citations. Snacks-native port of
+telescope-zotero.nvim, compatible with Zotero 7 (via Better BibTeX) and
+Zotero 8 (native citation keys). Behaviour is identical to the Telescope
+version — only the picker backend changed.
+
+The picker shows author, year, title, and an icon column indicating which
+attachments are available (PDF, DOI, Zotero item). Confirming an entry
+inserts the citation at the cursor and appends the BibTeX entry to the
+project's bibliography file (creating it on first use, with a y/n prompt).
+
+==============================================================================
+2. Requirements                                  *snacks-zotero-requirements*
+
+- Neovim >= 0.10
+- folke/snacks.nvim         (with `picker` enabled)
+- kkharji/sqlite.lua
+- Zotero installed locally
+- Better BibTeX (Zotero 7 only; optional on Zotero 8)
+
+==============================================================================
+3. Setup                                                *snacks-zotero-setup*
+
+The plugin is auto-loaded — calling `setup()` is optional and only needed
+to override defaults: >lua
+
+    require('snacks_zotero').setup({
+      pdf_opener = 'sioyek',
+    })
+<
+
+With `lazy.nvim`: >lua
+
+    {
+      'Chiarandini/snacks-zotero.nvim',
+      dependencies = { 'folke/snacks.nvim', 'kkharji/sqlite.lua' },
+      ft   = { 'tex', 'plaintex', 'markdown', 'quarto',
+               'typst', 'org', 'asciidoc' },
+      opts = {},
+      keys = {
+        { '<localleader>z', '<Plug>(snacks-zotero-picker)',
+          desc = 'Zotero citation picker', ft = 'tex' },
+      },
+    }
+<
+
+==============================================================================
+4. Commands                                          *snacks-zotero-commands*
+
+:SnacksZotero                                                  *:SnacksZotero*
+    Open the Zotero citation picker in the current buffer.
+
+==============================================================================
+5. Mappings                                          *snacks-zotero-mappings*
+
+The plugin defines a single |<Plug>| mapping. No keymap is set by default;
+bind it yourself.
+
+<Plug>(snacks-zotero-picker)                  *<Plug>(snacks-zotero-picker)*
+    Open the Zotero citation picker. Equivalent to `:SnacksZotero`.
+
+Inside the picker:
+
+    <CR>                Insert the citation at the cursor and append the
+                        BibTeX entry to the project bibliography file.
+    <C-o> (insert)      Open an attachment for the highlighted entry —
+    o     (normal)      PDF, DOI link, or the item in Zotero (interactive
+                        choice if multiple are available).
+
+==============================================================================
+6. Configuration                                       *snacks-zotero-config*
+
+Pass an `opts` table to `setup()`. All fields are optional. >lua
+
+    require('snacks_zotero').setup({
+      zotero_db_path        = '~/Zotero/zotero.sqlite',
+      better_bibtex_db_path = '~/Zotero/better-bibtex.sqlite',
+      zotero_storage_path   = '~/Zotero/storage',
+      pdf_opener            = nil,    -- e.g. 'sioyek', 'zathura'
+      collection            = nil,    -- scope to one Zotero collection
+
+      picker = {
+        with_icons = true,            -- NerdFont icons in the left column
+        hlgroups = {
+          icons       = 'SpecialChar',
+          author_year = 'Comment',
+          title       = 'Title',
+        },
+      },
+
+      -- Filetype handlers: per-filetype `insert_key_formatter` and
+      -- `locate_bib`. Defaults cover quarto, tex, plaintex, asciidoc,
+      -- typst, org, and a fallback `default` matching quarto syntax.
+      ft = { ... },
+    })
+<
+
+Field                       Type            Description ~
+zotero_db_path              string          Path to zotero.sqlite.
+better_bibtex_db_path       string          Path to better-bibtex.sqlite.
+                                            Optional on Zotero 8.
+zotero_storage_path         string          Zotero storage/ directory; used
+                                            to resolve `link_mode == 1`
+                                            (stored) PDF attachments.
+pdf_opener                  string|nil      Program to open PDFs.
+                                            nil = platform default
+                                            (open / xdg-open / start).
+collection                  string|nil      Scope picker to a named
+                                            collection.
+picker.with_icons           boolean         NerdFont icons vs ASCII.
+picker.hlgroups.*           string          Highlight groups for the
+                                            picker columns.
+ft.<filetype>.insert_key_formatter
+                            fun(citekey:string):string
+                                            Wraps the citekey in the
+                                            filetype's citation syntax.
+ft.<filetype>.locate_bib    string|fun():string|nil
+                                            Returns the path to the bib
+                                            file the entry should be
+                                            appended to.
+
+==============================================================================
+7. Health check                                        *snacks-zotero-health*
+
+Run >
+
+    :checkhealth snacks_zotero
+<
+to verify Neovim version, snacks.picker availability, sqlite.lua, paths to
+zotero.sqlite / better-bibtex.sqlite / Zotero storage, and (if set) the
+pdf_opener executable.
+
+==============================================================================
+8. Notes                                                *snacks-zotero-notes*
+
+Zotero 7 vs 8 ~
+
+On Zotero 8, citation keys live in zotero.sqlite natively and the plugin
+reads them directly. On Zotero 7, citation keys come from Better BibTeX's
+better-bibtex.sqlite. The plugin queries both and prefers the Better BibTeX
+value when present, so systems that depend on BBT keep working after
+upgrading.
+
+Relationship to telescope-zotero.nvim ~
+
+This plugin is a near-verbatim port of telescope-zotero.nvim onto
+snacks.picker. Database and bib-locator modules are shared in spirit; the
+config schema is identical. The motivation was removing Telescope as a
+core dependency.
+
+vim:tw=78:ts=8:ft=help:norl:
