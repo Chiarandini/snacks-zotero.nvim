@@ -82,6 +82,26 @@ check('pad_left short', internal.pad_left('x', 5) == '    x')
 check('pad_left equal', internal.pad_left('abcde', 5) == 'abcde')
 check('pad_left long',  internal.pad_left('abcdef', 5) == 'abcdef')
 
+-- citekey_present: the append-dedup must match the key EXACTLY at the
+-- `@type{KEY,` boundary (not as a substring) and treat '.'/'-' literally, so a
+-- large shared bib does not swallow legitimately-new, prefix-colliding keys.
+local function iter(tbl)
+  local i = 0
+  return function() i = i + 1; return tbl[i] end
+end
+check('citekey_present exact match',
+      internal.citekey_present(iter({ '@book{Serre1979,', '  title = {Trees},' }), 'Serre1979') == true)
+check('citekey_present ignores prefix collision',
+      internal.citekey_present(iter({ '@book{Serre1979b,' }), 'Serre1979') == false)
+check('citekey_present tolerates spaces',
+      internal.citekey_present(iter({ '@article{ foo2020 ,' }), 'foo2020') == true)
+check('citekey_present escapes magic (match)',
+      internal.citekey_present(iter({ '@misc{foo.bar-2020,' }), 'foo.bar-2020') == true)
+check('citekey_present escapes magic (no false match)',
+      internal.citekey_present(iter({ '@misc{fooXbarY2020,' }), 'foo.bar-2020') == false)
+check('citekey_present absent key',
+      internal.citekey_present(iter({ '@book{Other2000,' }), 'Serre1979') == false)
+
 -- ─── 5. bib.entry_to_bib_entry ─────────────────────────────────────────────
 section('bib.entry_to_bib_entry')
 

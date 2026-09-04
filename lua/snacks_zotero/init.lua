@@ -133,6 +133,33 @@ local function extract_year(date)
   return ' ¿? '
 end
 
+---Escape Lua pattern magic characters so a citekey containing '.', '-', etc.
+---is matched literally rather than interpreted as a pattern.
+---@param s string
+---@return string
+local function lua_escape(s)
+  return (s:gsub('[%(%)%.%%%+%-%*%?%[%]%^%$]', '%%%1'))
+end
+
+---True if `citekey` already has a bib entry among `lines` (a line iterator, e.g.
+---the result of `io.lines(path)`). The key is matched exactly at the `@type{KEY,`
+---entry boundary: an unanchored substring test would let `Serre1979` spuriously
+---match `@book{Serre1979b,` (a different key), and an unescaped key would
+---mis-match on '.'/'-'. Anchoring here keeps the append idempotent against a
+---large shared bib without dropping legitimately-new, prefix-colliding keys.
+---@param lines function line iterator
+---@param citekey string
+---@return boolean
+local function citekey_present(lines, citekey)
+  local pat = '^@%w+%s*{%s*' .. lua_escape(citekey) .. '%s*,'
+  for line in lines do
+    if line:match(pat) then
+      return true
+    end
+  end
+  return false
+end
+
 ---Insert a citation entry at the cursor and append it to the bib file.
 ---@param item table Zotero bibliography item
 ---@param insert_key_fn function
@@ -164,10 +191,8 @@ local function insert_entry(item, insert_key_fn, locate_bib_fn)
     end
   end
 
-  for line in lines do
-    if string.match(line, '^@') and string.match(line, citekey) then
-      return
-    end
+  if citekey_present(lines, citekey) then
+    return
   end
 
   local bib_entry = bib.entry_to_bib_entry({ value = item })
@@ -340,6 +365,8 @@ M._internal = {
   get_attachment_options = get_attachment_options,
   extract_year = extract_year,
   pad_left = pad_left,
+  lua_escape = lua_escape,
+  citekey_present = citekey_present,
 }
 
 return M
