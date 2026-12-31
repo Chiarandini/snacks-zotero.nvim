@@ -62,3 +62,7 @@ nvim --headless -u tests/minimal_init.lua -l tests/run.lua
 ```
 
 Expects `snacks.nvim` and `sqlite.lua` under `~/.local/share/nvim/lazy/`.
+
+## License
+
+MIT. Ported from telescope-zotero.nvim, copyright Jannik Buhr, also MIT.
